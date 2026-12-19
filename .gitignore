@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+*.swp
+.env
+.env.local
+config
+!config.example
+.vscode/
+.idea/
+.claude/settings.local.json

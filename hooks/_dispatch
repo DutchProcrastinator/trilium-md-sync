@@ -1,0 +1,79 @@
+#!/bin/sh
+# trilium-md-sync - global git hook dispatcher.
+# Copyright (C) 2026 DutchProcrastinator
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Installed via `git config --global core.hooksPath <this dir>`. Every hook name
+# in this folder is a symlink to this script. It:
+#   1. runs the repo's own .git/hooks/<name> if it exists (a global hooksPath
+#      would otherwise silently disable per-repo hooks), and
+#   2. on pre-push, starts a background job that waits until the push has
+#      landed and then syncs the repo's .md files into Trilium.
+# The Trilium part never blocks or fails the push.
+
+hook=$(basename "$0")
+self_dir=$(dirname "$(readlink -f "$0")")
+common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || common_dir=""
+local_hook=""
+if [ -n "$common_dir" ] && [ -x "$common_dir/hooks/$hook" ]; then
+    case "$(readlink -f "$common_dir/hooks")" in
+        "$self_dir") ;;  # never call ourselves
+        *) local_hook="$common_dir/hooks/$hook" ;;
+    esac
+fi
+
+if [ "$hook" != "pre-push" ]; then
+    [ -n "$local_hook" ] && exec "$local_hook" "$@"
+    exit 0
+fi
+
+# ---- pre-push: $1 = remote name, $2 = url; stdin = "<lref> <lsha> <rref> <rsha>" lines
+input=$(cat)
+if [ -n "$local_hook" ]; then
+    printf '%s\n' "$input" | "$local_hook" "$@" || exit $?
+fi
+
+[ "${TRILIUM_MD_SYNC:-1}" = "0" ] && exit 0
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+head=$(git rev-parse -q --verify HEAD 2>/dev/null) || exit 0
+script="$self_dir/../trilium_md_sync.py"
+[ -f "$script" ] || exit 0
+logdir="${XDG_STATE_HOME:-$HOME/.local/state}/trilium-md-sync"
+mkdir -p "$logdir" 2>/dev/null || exit 0
+
+# Only sync when the commit being pushed is HEAD (we sync HEAD's files).
+tracking=""
+while read -r lref lsha rref rsha; do
+    [ "$lsha" = "$head" ] || continue
+    case "$rref" in
+        refs/heads/*) tracking="refs/remotes/$1/${rref#refs/heads/}" ;;
+        *) tracking="none" ;;
+    esac
+    break
+done <<EOF
+$input
+EOF
+[ -n "$tracking" ] || exit 0
+
+# Background: wait (max 3 min) until git has updated the remote-tracking ref,
+# which only happens after a successful push. If the remote is a bare URL
+# there is no tracking ref; then just wait a few seconds.
+(
+    trap '' HUP
+    cd "$top" || exit 0
+    if [ "$tracking" != "none" ] && git config --get "remote.$1.url" >/dev/null 2>&1; then
+        i=0
+        while [ "$(git rev-parse -q --verify "$tracking" 2>/dev/null)" != "$head" ]; do
+            i=$((i + 1))
+            [ $i -gt 90 ] && { echo "$(date '+%F %T') $top: push not confirmed, skipped"; exit 0; }
+            sleep 2
+        done
+    else
+        sleep 10
+    fi
+    echo "$(date '+%F %T') $top: syncing"
+    timeout 600 python3 "$script" sync "$top"
+) >>"$logdir/sync.log" 2>&1 </dev/null &
+
+exit 0

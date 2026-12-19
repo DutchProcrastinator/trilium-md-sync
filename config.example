@@ -1,0 +1,10 @@
+# trilium-md-sync config (~/.config/trilium-md-sync/config, chmod 600)
+# Create the token in Trilium: Options -> ETAPI -> Create new ETAPI token.
+TRILIUM_URL=https://trilium.example.com
+ETAPI_TOKEN=
+# Title of the top-level note that holds one child note per project.
+ROOT_TITLE=Projecten
+# Note under which that root note is created (noteId; "root" = top of the tree).
+ROOT_PARENT=root
+# Only repos directly inside this folder are synced after a push.
+PROJECTS_DIR=~/Documents/Projects
